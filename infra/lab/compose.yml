@@ -1,0 +1,65 @@
+# Lab local : 3 nœuds Docker-in-Docker + un registre d'images.
+# Ne sert qu'à simuler le cluster Swarm ; l'application est déployée DANS ces nœuds par `docker stack deploy`.
+# Démarrage et formation du Swarm : ./up.sh  —  arrêt : ./down.sh
+name: lastpair-lab
+
+x-node: &node
+  image: docker:29-dind
+  privileged: true                       # requis par Docker-in-Docker (lab uniquement)
+  restart: unless-stopped
+  environment:
+    DOCKER_TLS_CERTDIR: ""               # API en clair sur 2375 : n'est publiée que sur 127.0.0.1 (voir node1)
+  # Le registre du lab est en HTTP : chaque nœud doit l'accepter explicitement.
+  command: ["--insecure-registry=registry:5000"]
+  healthcheck:
+    test: ["CMD", "docker", "info"]
+    interval: 5s
+    timeout: 3s
+    retries: 30
+
+services:
+  registry:
+    image: registry:3
+    restart: unless-stopped
+    volumes: [registry:/var/lib/registry]
+    networks:
+      lab: { ipv4_address: 172.30.0.5 }
+
+  node1:
+    <<: *node
+    hostname: node1
+    volumes: [node1:/var/lib/docker]
+    networks:
+      lab: { ipv4_address: 172.30.0.11 }   # IP fixe : le Swarm survit à un redémarrage du lab
+    ports:
+      - "127.0.0.1:${LAB_DOCKER_PORT:-2375}:2375"  # API Docker du manager -> contexte « lastpair-lab »
+      - "127.0.0.1:${LAB_HTTP_PORT:-80}:80"        # reverse proxy (routing mesh) via node1
+
+  node2:
+    <<: *node
+    hostname: node2
+    volumes: [node2:/var/lib/docker]
+    networks:
+      lab: { ipv4_address: 172.30.0.12 }
+    ports:
+      - "127.0.0.1:${LAB_HTTP_PORT_2:-8081}:80"    # même proxy via node2 : utile quand node1 est arrêté
+
+  node3:
+    <<: *node
+    hostname: node3
+    volumes: [node3:/var/lib/docker]
+    networks:
+      lab: { ipv4_address: 172.30.0.13 }
+    ports:
+      - "127.0.0.1:${LAB_HTTP_PORT_3:-8082}:80"    # même proxy via node3
+
+networks:
+  lab:
+    ipam:
+      config: [{ subnet: 172.30.0.0/24 }]
+
+volumes:
+  registry:
+  node1:
+  node2:
+  node3:
