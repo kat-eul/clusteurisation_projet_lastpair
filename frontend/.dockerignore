@@ -1,0 +1,12 @@
+node_modules
+dist
+coverage
+test
+*.log
+.env
+.env.*
+.git
+.gitignore
+Dockerfile
+.dockerignore
+eslint.config.js
