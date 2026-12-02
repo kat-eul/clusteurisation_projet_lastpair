@@ -154,11 +154,74 @@ docker --context lastpair-lab stack services lastpair-prod
 
 ---
 
+## Étape 5 — Une seconde copie à côté de la production (S1, S5)
+
+### Objectif
+Déployer à la main une seconde copie (`pr-1`) sur le même cluster. Ce qui entre en conflit avec la production montre ce qu'il faut paramétrer.
+
+### Ce qui a été fait
+- Reconstruction du lab de zéro après un `down.sh --purge` : `up.sh`, `images.sh 1.0.0`, puis `deploy.sh prod` et `deploy.sh pr-1`. Tout est reparti sans intervention manuelle (S6).
+- Déploiement de la copie : `./infra/deploy.sh pr-1 1.0.0 pr-1.localhost`.
+
+### Conflits rencontrés et paramétrage
+| Élément | Risque de conflit | Solution |
+|---|---|---|
+| Nom de la stack | Écraser la production | `lastpair-<env>` |
+| Volumes, réseau `backend` | Base partagée | Préfixés automatiquement par le nom de la stack |
+| Secrets | Mot de passe partagé | Noms `<env>_db_password`…, générés pour chaque environnement |
+| Nom d'hôte | Même URL | Paramètre `HOST` |
+| **Routeur Traefik** | **Conflit réel** : les deux environnements répondaient 404 | Voir ci-dessous |
+
+**Le bug trouvé.** `docker stack deploy` ne remplace les variables que dans les **valeurs** YAML, jamais dans les **clés**. Le label `traefik.http.routers.${APP_ENV}.rule:` gardait donc littéralement le nom `${APP_ENV}` dans les deux stacks. Traefik a refusé ce routeur défini deux fois (« Router defined multiple times »). Avec la production seule, le problème était invisible.
+**Correctif** : labels écrits en liste (`- "traefik.http.routers.${APP_ENV}.rule=…"`), où la clé fait partie de la valeur.
+
+### Résultat (vérifié)
+- `http://app.localhost/api/version` répond `"env":"prod"` et `http://pr-1.localhost/api/version` répond `"env":"pr-1"`.
+- Volumes distincts : `lastpair-prod_db-data` et `lastpair-pr-1_db-data`. Secrets distincts : `prod_*` et `pr-1_*`.
+- **Preuve d'isolation**, depuis un conteneur de l'API de `pr-1` :
+  - `db:5432` est joignable, mais c'est la base de **pr-1** ;
+  - `lastpair-prod_db` est **introuvable** (`ENOTFOUND`) ;
+  - `tasks.lastpair-prod_db` donne un délai dépassé.
+  La preview n'est pas sur le réseau `backend` de la production, donc elle ne peut pas joindre sa base.
+- **Suppression complète** de `pr-1` : stack, réseau, volumes sur les 3 nœuds et secrets. La production répond toujours (200).
+
+### Limites
+- `docker stack rm` ne supprime ni les volumes ni les secrets : sans étape supplémentaire, ils resteraient sur le cluster. C'est le rôle de `destroy.sh`, à l'étape 6.
+
+---
+
+## Étape 6 — Le script de suppression d'une preview (S3)
+
+### Objectif
+À la fermeture d'une PR, la preview doit disparaître : services, réseaux, secrets, configs **et volumes, sur tous les nœuds**. Le script doit pouvoir être relancé sans rien casser.
+
+### Ce qui a été fait — `infra/destroy.sh <env>`
+1. **Garde-fou** : refuse `prod` et `production`.
+2. **Services et réseaux** : `docker stack rm --detach=false`, qui attend la fin de la suppression. Si la stack n'existe plus, cette étape est sautée.
+3. **Secrets** `<env>_*` et **configs** portant le label de la stack.
+4. **Volumes sur tous les nœuds** : un service `global-job` (`docker:29-cli`) s'exécute **une fois sur chaque nœud**, par le socket Docker du nœud. Il supprime les volumes portant le label `com.docker.stack.namespace=<stack>` et réessaie pendant 60 s si un conteneur en cours d'arrêt les utilise encore. Le job est supprimé ensuite, et le script échoue si un nœud n'a pas pu nettoyer.
+
+**Pourquoi un global-job** : un volume est local au nœud qui l'a créé, et le manager ne peut pas le supprimer à distance. Le global-job fonctionne sur n'importe quel Swarm, sans accès SSH aux nœuds et sans dépendre du lab.
+
+### Résultat (vérifié)
+- 1er passage sur `pr-1` : services, réseau, 3 secrets et volumes supprimés, code de sortie 0.
+- 2e passage : « déjà supprimés », code de sortie 0. Le script est bien rejouable.
+- `./infra/destroy.sh prod` est refusé, avec le code de sortie 1.
+- Sur les 3 nœuds, plus aucun volume ni réseau `pr-1`, aucun service `cleanup-*` restant. La production répond toujours (200).
+
+### Limites
+- Le global-job monte le socket Docker de chaque nœud : il a donc un accès total au nœud pendant quelques secondes. Ce risque est accepté parce que le job n'exécute qu'une commande fixe, depuis une image officielle. À mentionner en S5.
+- L'image `docker:29-cli` est téléchargée depuis Docker Hub par chaque nœud : il faut un accès à Internet, ou la copier dans le registre du lab.
+- Les volumes **anonymes** (comme `/data` de Redis) ne portent pas le label de la stack. Swarm les supprime avec leur conteneur, ce qui a été vérifié : il n'en reste aucun pour `pr-1`.
+
+---
+
 ## Prochaines étapes
 - [x] Fichier de stack paramétré par environnement.
 - [x] Reverse proxy unique (`app.localhost`, `pr-<n>.localhost`).
 - [x] Premier déploiement de la production à la main sur le lab.
-- [ ] Une preview à côté (`./infra/deploy.sh pr-1 1.0.0 pr-1.localhost`) et script de suppression.
+- [x] Une preview à côté (`./infra/deploy.sh pr-1 1.0.0 pr-1.localhost`).
+- [x] Script de suppression d'une preview (`destroy.sh`).
 - [ ] Migrations jouées avant la mise à jour de l'API.
 - [ ] Scripts « créer » et « supprimer » une preview.
 - [ ] CI GitHub Actions (lint, tests, build, scan, preview, URL en commentaire de la PR).
