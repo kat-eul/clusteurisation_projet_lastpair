@@ -1,0 +1,32 @@
+# Reverse proxy unique, partagé par tous les environnements (production et previews).
+# Traefik lit les labels des services Swarm et route selon le nom d'hôte :
+#   app.localhost  -> production      pr-<n>.localhost -> preview n
+# Déployé une seule fois : docker stack deploy -c infra/proxy.yml proxy
+services:
+  traefik:
+    image: traefik:v3.6
+    command:
+      - --providers.swarm.endpoint=unix:///var/run/docker.sock
+      - --providers.swarm.exposedByDefault=false   # seuls les services avec traefik.enable=true sont exposés
+      - --providers.swarm.network=proxy
+      - --entrypoints.web.address=:80
+      - --ping=true
+    ports:
+      - { target: 80, published: 80, mode: ingress }   # routing mesh : joignable par n'importe quel nœud
+    volumes:
+      # Lecture seule, mais l'accès à l'API Docker reste puissant : risque à documenter (S5).
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks: [proxy]
+    healthcheck:
+      test: ["CMD", "traefik", "healthcheck", "--ping"]
+      interval: 10s
+    deploy:
+      replicas: 1
+      placement:
+        constraints: [node.role == manager]   # le provider Swarm doit parler à un manager
+      resources:
+        limits: { cpus: "0.5", memory: 128M }
+
+networks:
+  proxy:
+    external: true    # créé par deploy.sh, partagé avec le front de chaque environnement
