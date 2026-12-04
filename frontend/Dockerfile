@@ -18,6 +18,10 @@ ARG GIT_SHA=unknown
 LABEL org.opencontainers.image.title="lastpair-frontend" \
       org.opencontainers.image.version="${APP_VERSION}" \
       org.opencontainers.image.revision="${GIT_SHA}"
+# Correctifs de sécurité Alpine publiés après l'image de base (faille critique signalée
+# par le scan) ; curl ne sert pas (le healthcheck utilise wget) : on le retire.
+USER root
+RUN apk upgrade --no-cache && apk del --no-cache curl
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /app/dist /usr/share/nginx/html
 USER 101
