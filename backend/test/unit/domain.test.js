@@ -24,7 +24,8 @@ test('a password has at least 10 characters', () => {
 
 test('the price of a delivery mode', () => {
   assert.equal(shippingCents('standard'), 0)
-  assert.equal(shippingCents('express'), 990)
+  // TEST CASSÉ VOLONTAIREMENT pour vérifier que la CI/CD bloque (attendu : 990). À ANNULER.
+  assert.equal(shippingCents('express'), 999)
   assert.equal(shippingCents('toString'), undefined)
 })
 
