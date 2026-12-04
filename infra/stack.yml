@@ -1,18 +1,24 @@
 # Stack LastPair, la même pour la production et les previews.
 # Paramètres (variables d'environnement lues par `docker stack deploy`) :
-#   APP_ENV   nom de l'environnement : prod, pr-12…   (préfixe des secrets et des routes)
-#   VERSION   tag des images (jamais latest)
-#   HOST      nom d'hôte servi par le proxy : app.localhost, pr-12.localhost…
-#   DB_NODE   nœud qui héberge la base et Redis (leurs volumes sont locaux à ce nœud)
+#   APP_ENV         nom de l'environnement : prod, pr-12…   (préfixe des secrets et des routes)
+#   VERSION         version affichée par l'application (ex. 1.0.0, pr-12-abc1234)
+#   BACKEND_IMAGE   images épinglées par digest (nom:version@sha256:…), résolues par deploy.sh
+#   FRONTEND_IMAGE
+#   HOST            nom d'hôte servi par le proxy : app.localhost, pr-12.localhost…
+#   DB_NODE         nœud qui héberge la base et Redis (leurs volumes sont locaux à ce nœud)
+#   APP_PLACEMENT   contrainte de placement de l'API, du worker et du front
+#   *_REPLICAS      nombre de répliques (la prod par défaut, réduit pour les previews)
 # Déploiement : infra/deploy.sh <env> <version> <host>
+# Les migrations ne sont PAS dans la stack : deploy.sh les joue avant les nouvelles répliques.
 #
 # Isolation : chaque stack a son réseau `backend`, ses volumes et ses secrets.
 # Seul le front rejoint le réseau partagé `proxy`.
 
-x-backend-image: &backend-image ${REGISTRY:-registry:5000}/lastpair-backend:${VERSION:?VERSION manquant}
+x-backend-image: &backend-image ${BACKEND_IMAGE:?BACKEND_IMAGE manquant}
 
 x-backend-env: &backend-env
   APP_ENV: ${APP_ENV:?APP_ENV manquant}
+  APP_VERSION: ${VERSION:?VERSION manquant}
   DB_HOST: db
   DB_NAME: lastpair
   DB_USER: lastpair
@@ -55,20 +61,6 @@ services:
       resources:
         limits: { cpus: "0.5", memory: 128M }
 
-  # Migrations puis données de départ (le seed ne fait rien si la base contient déjà des drops).
-  # Job : s'exécute jusqu'au succès puis s'arrête. Rejoué à chaque déploiement, sans effet
-  # si tout est déjà appliqué (verrou + table schema_migrations).
-  migrate:
-    image: *backend-image
-    command: ["sh", "-c", "node src/migrate.js && node src/seed.js"]
-    environment: *backend-env
-    secrets: *backend-secrets
-    networks: [backend]
-    healthcheck: { disable: true }
-    deploy:
-      mode: replicated-job
-      restart_policy: { condition: on-failure, delay: 5s, max_attempts: 10 }
-
   api:
     image: *backend-image
     environment: *backend-env
@@ -76,7 +68,10 @@ services:
     networks: [backend]
     stop_grace_period: 15s        # laisse le temps à la vidange (SHUTDOWN_DELAY_MS)
     deploy:
-      replicas: 2
+      replicas: ${API_REPLICAS:-2}
+      placement: &app-placement
+        constraints: ["${APP_PLACEMENT:-node.hostname != node3}"]
+        preferences: [{ spread: node.hostname }]   # une réplique par nœud quand c'est possible
       update_config: &rolling
         parallelism: 1
         order: start-first        # la nouvelle réplique démarre avant l'arrêt de l'ancienne
@@ -95,15 +90,17 @@ services:
     healthcheck: { disable: true }   # le worker n'écoute pas de port HTTP
     stop_grace_period: 15s
     deploy:
-      replicas: 1
+      replicas: ${WORKER_REPLICAS:-1}
+      placement: *app-placement
       resources:
         limits: { cpus: "0.5", memory: 256M }
 
   front:
-    image: ${REGISTRY:-registry:5000}/lastpair-frontend:${VERSION}
+    image: ${FRONTEND_IMAGE:?FRONTEND_IMAGE manquant}
     networks: [backend, proxy]
     deploy:
-      replicas: 2
+      replicas: ${FRONT_REPLICAS:-2}
+      placement: *app-placement
       update_config: *rolling
       rollback_config: { parallelism: 1, order: start-first }
       resources:
@@ -112,6 +109,9 @@ services:
       # valeurs, jamais dans les clés. Le nom du routeur doit être unique par environnement.
       labels:
         - "traefik.enable=true"
+        # IP virtuelle Swarm : une réplique arrêtée sort tout de suite de la répartition
+        # (sans attendre que Traefik relise la liste des tâches) -> mise à jour sans erreur.
+        - "traefik.swarm.lbswarm=true"
         - "traefik.http.routers.${APP_ENV}.rule=Host(`${HOST:?HOST manquant}`)"
         - "traefik.http.routers.${APP_ENV}.entrypoints=web"
         - "traefik.http.services.${APP_ENV}.loadbalancer.server.port=8080"

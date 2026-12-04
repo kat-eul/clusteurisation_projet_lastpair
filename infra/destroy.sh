@@ -21,6 +21,8 @@ case "$APP_ENV" in
 esac
 
 echo "==> Services et réseaux de $STACK"
+# Tâches de migration ou de seed restées en place après un déploiement interrompu.
+docker service rm "$STACK-migrate" "$STACK-seed" >/dev/null 2>&1 || true
 if docker stack ls --format '{{.Name}}' | grep -qx "$STACK"; then
   docker stack rm --detach=false "$STACK"
 else

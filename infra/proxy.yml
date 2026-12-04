@@ -21,7 +21,8 @@ services:
       test: ["CMD", "traefik", "healthcheck", "--ping"]
       interval: 10s
     deploy:
-      replicas: 1
+      # Une instance par manager : la perte d'un nœud ne coupe pas le site.
+      mode: global
       placement:
         constraints: [node.role == manager]   # le provider Swarm doit parler à un manager
       resources:
