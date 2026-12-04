@@ -1,4 +1,4 @@
-# Lab local : 3 nœuds Docker-in-Docker + un registre d'images.
+# Lab local : 3 nœuds Docker-in-Docker, un registre d'images et le runner GitHub Actions.
 # Ne sert qu'à simuler le cluster Swarm ; l'application est déployée DANS ces nœuds par `docker stack deploy`.
 # Démarrage et formation du Swarm : ./up.sh  —  arrêt : ./down.sh
 name: lastpair-lab
@@ -69,6 +69,27 @@ services:
     ports:
       - "127.0.0.1:${LAB_HTTP_PORT_3:-8082}:80"    # même proxy via node3
 
+  # Runner GitHub Actions auto-hébergé (label « lastpair-lab ») : exécute les jobs de déploiement
+  # en pilotant le Swarm via l'API de node1. Profil « runner » : créé et enregistré par ./runner.sh.
+  # Il a la main sur tout le cluster (API Docker) : seules les PR du dépôt, pas celles des forks, l'atteignent.
+  runner:
+    profiles: [runner]
+    build: runner
+    image: lastpair-lab-runner
+    restart: unless-stopped
+    environment:
+      RUNNER_URL: ${RUNNER_URL:-}
+      RUNNER_NAME: ${RUNNER_NAME:-lastpair-lab}
+      RUNNER_TOKEN: ${RUNNER_TOKEN:-}        # jeton d'enregistrement : utile au premier démarrage seulement
+      RUNNER_LABELS: lastpair-lab
+      LAB_MANAGER: tcp://node1:2375          # contexte « lastpair-lab » vu de l'intérieur du lab
+      PROXY_URL: http://node1                # deploy.sh vérifie la version servie à travers le proxy
+    volumes: [runner:/home/runner/.state]    # enregistrement conservé : pas de nouveau jeton au redémarrage
+    networks:
+      lab: { ipv4_address: 172.30.0.7 }
+    depends_on:
+      node1: { condition: service_healthy }
+
 networks:
   lab:
     ipam:
@@ -80,3 +101,4 @@ volumes:
   node1:
   node2:
   node3:
+  runner:

@@ -44,10 +44,15 @@ if ! docker context inspect "$CONTEXT" >/dev/null 2>&1; then
 fi
 
 docker --context "$CONTEXT" node ls
+
+# Runner GitHub Actions : relancé s'il est déjà enregistré, enregistré si RUNNER_TOKEN est fourni.
+./runner.sh --optional
+
 cat <<EOF
 
 Lab prêt.
   docker --context $CONTEXT node ls
   ./images.sh <version>              # construit et pousse les images dans le registre du lab
+  RUNNER_TOKEN=<jeton> ./runner.sh   # enregistre le runner GitHub Actions (une seule fois)
   Registre vu par les nœuds : registry:5000
 EOF
