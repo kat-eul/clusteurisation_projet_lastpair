@@ -31,14 +31,50 @@ jobs:
     env:
       # Version numérotée : 1.0.<numéro de run>, croissante (relancer un run garde le même numéro).
       VERSION: 1.0.${{ github.run_number }}
-      LASTPAIR_DOMAIN: ${{ vars.LASTPAIR_DOMAIN || 'localhost' }}
+      HOST: app.${{ vars.LASTPAIR_DOMAIN || 'localhost' }}
+      TZ: Europe/Paris           # heures du bilan de la sonde
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Même commande qu'à la main : images, scan bloquant, déploiement.
-      - name: Images, scan et déploiement de la production
-        run: infra/create.sh prod "$VERSION"
+      # Node pour la sonde : l'image du runner ne l'a pas dans son PATH.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      # Mêmes étapes que infra/create.sh, séparées pour que la sonde ne mesure que la mise en production.
+      - name: Images
+        run: infra/lab/images.sh "$VERSION"
+      - name: Scan des images (bloquant sur les failles critiques corrigeables)
+        run: infra/scan.sh "$VERSION"
+      # S4 : des requêtes en continu sur la production, à travers le proxy, pendant toute la mise à jour.
+      # Environ 100 requêtes/s (5 clients, 50 ms entre deux requêtes) : un trafic continu qui ne sature
+      # pas l'API, pour que les erreurs comptées viennent de la mise à jour et non de la sonde.
+      - name: "Sonde : démarrage"
+        id: probe
+        run: |
+          CONCURRENCY=5 INTERVAL_MS=50 REPORT_MD="$GITHUB_STEP_SUMMARY" \
+            nohup node scripts/update-check.mjs > "$RUNNER_TEMP/probe.log" 2>&1 < /dev/null &
+          echo $! > "$RUNNER_TEMP/probe.pid"
+          sleep 5    # mesure de référence avant la mise à jour
+          cat "$RUNNER_TEMP/probe.log"
+      - name: Déploiement de la production
+        run: infra/deploy.sh prod "$VERSION" "$HOST"
+      # Toujours exécutée (même si le déploiement échoue et revient à la version précédente) :
+      # arrête la sonde, publie le bilan dans le résumé du run, et échoue s'il y a eu des erreurs.
+      - name: "Sonde : bilan (requêtes en erreur pendant la mise en production)"
+        if: always() && steps.probe.outcome == 'success'
+        run: |
+          sleep 10   # la nouvelle version a fini de se stabiliser
+          pid=$(cat "$RUNNER_TEMP/probe.pid")
+          kill "$pid"
+          while kill -0 "$pid" 2>/dev/null; do sleep 1; done
+          cat "$RUNNER_TEMP/probe.log"
+          errors=$(sed -n 's/^ERREURS : //p' "$RUNNER_TEMP/probe.log")
+          if [ "${errors:-}" != 0 ]; then
+            echo "::error title=Mise en production::${errors:-?} requête(s) en erreur pendant la mise à jour (S4)"
+            exit 1
+          fi
+          echo "::notice title=Mise en production::0 requête en erreur pendant la mise à jour"
 
   release:
     name: tag et release
