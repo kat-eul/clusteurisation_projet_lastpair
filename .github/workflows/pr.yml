@@ -35,20 +35,17 @@ jobs:
         shell: bash
     env:
       ENV_NAME: pr-${{ github.event.pull_request.number }}
-      HOST: pr-${{ github.event.pull_request.number }}.${{ vars.LASTPAIR_DOMAIN || 'localhost' }}
+      LASTPAIR_DOMAIN: ${{ vars.LASTPAIR_DOMAIN || 'localhost' }}
       SHA: ${{ github.event.pull_request.head.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Version
-        run: echo "VERSION=$ENV_NAME-${SHA::7}" >> "$GITHUB_ENV"
-      - name: Images (construites sur le cluster, poussées dans son registre)
-        run: infra/lab/images.sh "$VERSION"
-      - name: Scan des images (bloquant sur les failles critiques corrigeables)
-        run: infra/scan.sh "$VERSION"
-      - name: Déploiement de la preview
-        run: infra/deploy.sh "$ENV_NAME" "$VERSION" "$HOST"
+      # Même commande qu'à la main (procédure de secours si le runner est indisponible) :
+      # images construites sur le cluster, scan bloquant, déploiement.
+      # Version : SHA du commit de la PR (le checkout est un commit de fusion temporaire).
+      - name: Images, scan et déploiement de la preview
+        run: infra/create.sh "$ENV_NAME" "$ENV_NAME-${SHA::7}"
 
   comment:
     name: URL en commentaire
