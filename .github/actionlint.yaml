@@ -1,0 +1,4 @@
+self-hosted-runner:
+  # Runner auto-hébergé installé sur la machine du lab.
+  labels:
+    - lastpair-lab

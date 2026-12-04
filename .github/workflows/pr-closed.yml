@@ -1,0 +1,34 @@
+# Fermeture ou fusion d'une PR : la preview disparaît (services, réseaux, secrets, volumes sur tous les nœuds).
+name: pr-closed
+
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  contents: read
+
+# Même groupe que le déploiement : un déploiement encore en cours est annulé.
+concurrency:
+  group: preview-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  destroy:
+    name: suppression de la preview
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, lastpair-lab]
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # Script de suppression pris sur main (relu), pas sur la branche de la PR.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.ref }}
+          persist-credentials: false
+      - name: Suppression
+        env:
+          PR: ${{ github.event.pull_request.number }}
+        run: infra/destroy.sh "pr-$PR"
