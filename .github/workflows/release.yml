@@ -31,17 +31,14 @@ jobs:
     env:
       # Version numérotée : 1.0.<numéro de run>, croissante (relancer un run garde le même numéro).
       VERSION: 1.0.${{ github.run_number }}
-      HOST: app.${{ vars.LASTPAIR_DOMAIN || 'localhost' }}
+      LASTPAIR_DOMAIN: ${{ vars.LASTPAIR_DOMAIN || 'localhost' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Images
-        run: infra/lab/images.sh "$VERSION"
-      - name: Scan des images
-        run: infra/scan.sh "$VERSION"
-      - name: Déploiement de la production
-        run: infra/deploy.sh prod "$VERSION" "$HOST"
+      # Même commande qu'à la main : images, scan bloquant, déploiement.
+      - name: Images, scan et déploiement de la production
+        run: infra/create.sh prod "$VERSION"
 
   release:
     name: tag et release
