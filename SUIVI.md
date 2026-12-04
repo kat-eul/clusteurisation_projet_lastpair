@@ -216,6 +216,50 @@ Déployer à la main une seconde copie (`pr-1`) sur le même cluster. Ce qui ent
 
 ---
 
+## Étape 7 — Le runner GitHub Actions dans le lab (S3, S6)
+
+### Objectif
+Les jobs de déploiement (`pr.yml`, `release.yml`, `pr-closed.yml`) ont besoin d'atteindre le cluster : ils tournent sur un runner auto-hébergé portant le label `lastpair-lab`. Ce runner doit faire partie du lab, se recréer avec lui et fonctionner sur n'importe quel poste (Windows, Mac, Linux).
+
+### Ce qui a été fait — `infra/lab/`
+| Fichier | Rôle |
+|---|---|
+| `runner/Dockerfile` | Image officielle `ghcr.io/actions/actions-runner:2.338.2` (Ubuntu 24.04, git, curl, client Docker + buildx), utilisateur `runner` non root |
+| `runner/entrypoint.sh` | Crée le contexte `lastpair-lab` vers l'API de `node1`, enregistre le runner au premier démarrage, puis attend les jobs |
+| `runner.sh` | Construit et démarre le runner. Première fois : `RUNNER_TOKEN=<jeton> ./runner.sh`. Ensuite : sans jeton |
+| `compose.yml` | Service `runner` (profil `runner`), IP fixe `172.30.0.7` dans le réseau du lab |
+| `up.sh` / `down.sh` | `up.sh` relance le runner s'il est déjà enregistré ; `down.sh` l'arrête aussi |
+
+### Choix et justifications
+- **Un conteneur plutôt qu'un runner installé sur le poste** : même environnement Linux et même `bash` sur tous les postes, et le runner se recrée avec le lab. Le runner Windows installé à la main (`actions-runner/`) est abandonné, et ce dossier est ignoré par Git car il contient des identifiants.
+- **Pas de Docker dans le runner** : il pilote le Swarm par l'API de `node1` (`tcp://node1:2375`) à travers un contexte nommé `lastpair-lab`, comme le poste. Les scripts `create.sh` (qui enchaîne `images.sh`, `scan.sh` et `deploy.sh`) et `destroy.sh` fonctionnent donc sans modification, sur le runner comme sur le poste.
+- **`PROXY_URL=http://node1`** : vu de l'intérieur du lab, le proxy n'est pas sur `127.0.0.1`. `deploy.sh` vérifie ainsi la version servie à travers le proxy.
+- **Enregistrement conservé dans un volume** (`lastpair-lab_runner`) : le jeton d'enregistrement (valable 1 h) n'est demandé qu'une fois. Il est retiré de l'environnement avant le lancement des jobs.
+- **Nom propre au poste** (`lastpair-lab-<machine>`) : deux membres de l'équipe ne remplacent pas le runner l'un de l'autre.
+
+### Utilisation
+```bash
+RUNNER_TOKEN=<jeton> ./infra/lab/up.sh     # première fois : lab + enregistrement du runner
+./infra/lab/up.sh                          # ensuite
+docker compose -f infra/lab/compose.yml --profile runner logs -f runner   # jobs reçus
+```
+Jeton : sur GitHub, Settings > Actions > Runners > New self-hosted runner (valeur après `--token`).
+
+### Résultat (vérifié)
+- Le runner est en ligne (« Listening for Jobs ») et, depuis son conteneur, `node ls` montre les 3 nœuds du Swarm.
+- Sans jeton ni enregistrement, `runner.sh --optional` (appelé par `up.sh`) affiche la marche à suivre sans faire échouer `up.sh`.
+- **PR n° 4** : le job `build, scan, preview` a tourné sur ce runner (`infra/create.sh pr-4 …`) et s'est terminé en `Succeeded` (images, scan Trivy, déploiement).
+- La stack `lastpair-pr-4` tourne (`api`, `db`, `front`, `redis`, `worker` en `1/1`), et `http://pr-4.localhost/api/version` répond `{"env":"pr-4","version":"pr-4-03c5188",…}`.
+
+### Limites
+- Le runner a la main sur tout le cluster (API Docker du manager). Seules les PR du dépôt l'atteignent, pas celles des forks (condition dans les workflows). À mentionner en S5.
+- Il ne parle qu'à `node1` : si `node1` est arrêté, aucun déploiement n'est possible, même si le Swarm tient.
+- Un seul runner : les déploiements s'exécutent l'un après l'autre.
+- Le jeton d'enregistrement reste lisible par `docker inspect` jusqu'à la recréation du conteneur (il expire après 1 h).
+- `/api/version` affiche le commit `60cc98f` pour la version `pr-4-03c5188` : la version vient du dernier commit de la PR, mais `images.sh` lit le SHA du commit extrait par `actions/checkout`, qui est le commit de fusion de la PR avec `main`. À harmoniser.
+
+---
+
 ## Prochaines étapes
 - [x] Fichier de stack paramétré par environnement.
 - [x] Reverse proxy unique (`app.localhost`, `pr-<n>.localhost`).
@@ -223,5 +267,6 @@ Déployer à la main une seconde copie (`pr-1`) sur le même cluster. Ce qui ent
 - [x] Une preview à côté (`./infra/deploy.sh pr-1 1.0.0 pr-1.localhost`).
 - [x] Script de suppression d'une preview (`destroy.sh`).
 - [ ] Migrations jouées avant la mise à jour de l'API.
-- [ ] Scripts « créer » et « supprimer » une preview.
-- [ ] CI GitHub Actions (lint, tests, build, scan, preview, URL en commentaire de la PR).
+- [x] Scripts « créer » et « supprimer » une preview : `infra/create.sh <env> [version]` (images, scan, déploiement) et `infra/destroy.sh <env>`.
+- [x] Runner GitHub Actions auto-hébergé dans le lab (`infra/lab/runner.sh`).
+- [ ] CI GitHub Actions (lint, tests, build, scan, preview, URL en commentaire de la PR) : la preview est déployée par le runner (PR n° 4) ; reste à vérifier le commentaire, `pr-closed` et `release`.

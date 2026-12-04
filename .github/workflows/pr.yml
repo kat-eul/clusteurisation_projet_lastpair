@@ -1,0 +1,71 @@
+# Pull Request : contrôles, puis preview déployée à pr-<n>.<domaine>, URL en commentaire.
+# Chaque nouveau commit met à jour la même preview, à la même URL.
+name: pr
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    branches: [main]
+
+permissions:
+  contents: read
+
+# Un seul déploiement par PR ; un nouveau commit annule le précédent en cours.
+concurrency:
+  group: preview-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    uses: ./.github/workflows/checks.yml
+
+  preview:
+    name: build, scan, preview
+    needs: checks
+    # Les PR venant d'un fork n'atteignent jamais le cluster.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    # Runner auto-hébergé sur la machine du lab (contexte Docker « lastpair-lab »).
+    runs-on: [self-hosted, lastpair-lab]
+    timeout-minutes: 30
+    environment:
+      name: preview
+      url: http://pr-${{ github.event.pull_request.number }}.${{ vars.LASTPAIR_DOMAIN || 'localhost' }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      ENV_NAME: pr-${{ github.event.pull_request.number }}
+      LASTPAIR_DOMAIN: ${{ vars.LASTPAIR_DOMAIN || 'localhost' }}
+      SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Même commande qu'à la main (procédure de secours si le runner est indisponible) :
+      # images construites sur le cluster, scan bloquant, déploiement.
+      # Version : SHA du commit de la PR (le checkout est un commit de fusion temporaire).
+      - name: Images, scan et déploiement de la preview
+        run: infra/create.sh "$ENV_NAME" "$ENV_NAME-${SHA::7}"
+
+  comment:
+    name: URL en commentaire
+    needs: preview
+    runs-on: ubuntu-24.04
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          URL: http://pr-${{ github.event.pull_request.number }}.${{ vars.LASTPAIR_DOMAIN || 'localhost' }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        with:
+          script: |
+            // Un seul commentaire par PR, mis à jour à chaque commit.
+            const marker = '<!-- lastpair-preview -->'
+            const body = `${marker}\n**Preview déployée** : ${process.env.URL}\n\nCommit \`${process.env.SHA.slice(0, 7)}\`, mise à jour ${new Date().toISOString()}.`
+            const { owner, repo } = context.repo
+            const issue_number = context.issue.number
+            const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number })
+            const mine = comments.find((c) => c.body?.includes(marker))
+            if (mine) await github.rest.issues.updateComment({ owner, repo, comment_id: mine.id, body })
+            else await github.rest.issues.createComment({ owner, repo, issue_number, body })

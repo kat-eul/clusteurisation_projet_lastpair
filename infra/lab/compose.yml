@@ -1,4 +1,4 @@
-# Lab local : 3 nœuds Docker-in-Docker + un registre d'images.
+# Lab local : 3 nœuds Docker-in-Docker, un registre d'images et le runner GitHub Actions.
 # Ne sert qu'à simuler le cluster Swarm ; l'application est déployée DANS ces nœuds par `docker stack deploy`.
 # Démarrage et formation du Swarm : ./up.sh  —  arrêt : ./down.sh
 name: lastpair-lab
@@ -9,8 +9,14 @@ x-node: &node
   restart: unless-stopped
   environment:
     DOCKER_TLS_CERTDIR: ""               # API en clair sur 2375 : n'est publiée que sur 127.0.0.1 (voir node1)
-  # Le registre du lab est en HTTP : chaque nœud doit l'accepter explicitement.
-  command: ["--insecure-registry=registry:5000"]
+  # Le registre et le miroir du lab sont en HTTP : chaque nœud doit les accepter explicitement.
+  # Images Docker Hub (postgres, redis, traefik…) prises via le miroir : téléchargées une seule
+  # fois pour les 3 nœuds. Sans lui, les nœuds épuisent vite le quota anonyme de Docker Hub
+  # (100 téléchargements par heure et par IP) et une tâche replanifiée ne peut plus démarrer.
+  command:
+    - --insecure-registry=registry:5000
+    - --insecure-registry=mirror:5000
+    - --registry-mirror=http://mirror:5000
   healthcheck:
     test: ["CMD", "docker", "info"]
     interval: 5s
@@ -24,6 +30,16 @@ services:
     volumes: [registry:/var/lib/registry]
     networks:
       lab: { ipv4_address: 172.30.0.5 }
+
+  # Miroir (cache) de Docker Hub. Si le miroir échoue, les nœuds passent directement par Docker Hub.
+  mirror:
+    image: registry:3
+    restart: unless-stopped
+    environment:
+      REGISTRY_PROXY_REMOTEURL: https://registry-1.docker.io
+    volumes: [mirror:/var/lib/registry]
+    networks:
+      lab: { ipv4_address: 172.30.0.6 }
 
   node1:
     <<: *node
@@ -53,6 +69,27 @@ services:
     ports:
       - "127.0.0.1:${LAB_HTTP_PORT_3:-8082}:80"    # même proxy via node3
 
+  # Runner GitHub Actions auto-hébergé (label « lastpair-lab ») : exécute les jobs de déploiement
+  # en pilotant le Swarm via l'API de node1. Profil « runner » : créé et enregistré par ./runner.sh.
+  # Il a la main sur tout le cluster (API Docker) : seules les PR du dépôt, pas celles des forks, l'atteignent.
+  runner:
+    profiles: [runner]
+    build: runner
+    image: lastpair-lab-runner
+    restart: unless-stopped
+    environment:
+      RUNNER_URL: ${RUNNER_URL:-}
+      RUNNER_NAME: ${RUNNER_NAME:-lastpair-lab}
+      RUNNER_TOKEN: ${RUNNER_TOKEN:-}        # jeton d'enregistrement : utile au premier démarrage seulement
+      RUNNER_LABELS: lastpair-lab
+      LAB_MANAGER: tcp://node1:2375          # contexte « lastpair-lab » vu de l'intérieur du lab
+      PROXY_URL: http://node1                # deploy.sh vérifie la version servie à travers le proxy
+    volumes: [runner:/home/runner/.state]    # enregistrement conservé : pas de nouveau jeton au redémarrage
+    networks:
+      lab: { ipv4_address: 172.30.0.7 }
+    depends_on:
+      node1: { condition: service_healthy }
+
 networks:
   lab:
     ipam:
@@ -60,6 +97,8 @@ networks:
 
 volumes:
   registry:
+  mirror:
   node1:
   node2:
   node3:
+  runner:

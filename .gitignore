@@ -3,3 +3,5 @@ dist/
 coverage/
 .env
 *.log
+# Runner GitHub installé directement sur une machine : contient ses identifiants.
+actions-runner/

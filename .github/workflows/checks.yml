@@ -1,0 +1,76 @@
+# Contrôles communs : lint, tests unitaires, tests d'intégration (PostgreSQL + Redis), audit des dépendances.
+# Appelé par pr.yml et release.yml.
+name: checks
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: backend (lint, tests, audit)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: lastpair
+          POSTGRES_USER: lastpair
+          POSTGRES_PASSWORD: lastpair
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U lastpair" --health-interval 5s --health-timeout 3s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run lint
+      - run: npm test
+      - name: Tests d'intégration (PostgreSQL + Redis, sans worker)
+        run: npm run test:integration
+        env:
+          DB_HOST: localhost
+          REDIS_HOST: localhost
+      # Bloquant sur "critical" ; les "high" restent visibles dans le journal (politique : voir la doc).
+      - name: Audit des dépendances de production
+        run: npm audit --omit=dev --audit-level=critical
+
+  frontend:
+    name: frontend (lint, tests, build)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+      - name: Audit des dépendances de production
+        run: npm audit --omit=dev --audit-level=critical

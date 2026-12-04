@@ -1,0 +1,65 @@
+# Fusion dans main : version numérotée, production mise à jour sans interruption, tag et release.
+name: release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# Jamais deux déploiements de production en parallèle, et jamais d'annulation en cours de route.
+concurrency:
+  group: production
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    uses: ./.github/workflows/checks.yml
+
+  production:
+    name: build, scan, production
+    needs: checks
+    runs-on: [self-hosted, lastpair-lab]
+    timeout-minutes: 30
+    environment:
+      name: production
+      url: http://app.${{ vars.LASTPAIR_DOMAIN || 'localhost' }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Version numérotée : 1.0.<numéro de run>, croissante (relancer un run garde le même numéro).
+      VERSION: 1.0.${{ github.run_number }}
+      LASTPAIR_DOMAIN: ${{ vars.LASTPAIR_DOMAIN || 'localhost' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Même commande qu'à la main : images, scan bloquant, déploiement.
+      - name: Images, scan et déploiement de la production
+        run: infra/create.sh prod "$VERSION"
+
+  release:
+    name: tag et release
+    needs: production
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          VERSION: v1.0.${{ github.run_number }}
+        with:
+          script: |
+            const { VERSION } = process.env
+            // Rejouable : un workflow relancé garde le même numéro, la release existe déjà.
+            const existing = await github.rest.repos.getReleaseByTag({ ...context.repo, tag: VERSION }).catch(() => null)
+            if (existing) return core.info(`Release ${VERSION} déjà publiée`)
+            await github.rest.repos.createRelease({
+              ...context.repo,
+              tag_name: VERSION,
+              target_commitish: context.sha,
+              name: VERSION,
+              body: `Déployée en production (commit ${context.sha.slice(0, 7)}).`,
+            })
