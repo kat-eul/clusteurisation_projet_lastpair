@@ -202,3 +202,59 @@ test('repeated wrong passwords are slowed down', async () => {
 test('administration requires the token', async () => {
   assert.equal((await fetch(`${url}/api/admin/audit`)).status, 401)
 })
+
+// Règle d'or : quel que soit le parcours de chaque commande, stock = restant + réservé + en paiement + payé.
+test('golden rule: paid, pending, held, cancelled and expired orders add up to the stock', async () => {
+  const drop = await newDrop({ stock: 5 })
+  const [paid, pending, held, cancelled, expired] = await createTestBuyers(5)
+  const id = async (token) => (await (await reserve(drop, token)).json()).id
+  const ids = Object.fromEntries(await Promise.all(
+    Object.entries({ paid, pending, held, cancelled, expired }).map(async ([k, t]) => [k, await id(t)])))
+  for (const k of ['paid', 'pending']) {
+    await fill(ids[k], k === 'paid' ? paid : pending)
+    assert.equal((await pay(ids[k], k === 'paid' ? paid : pending)).status, 202)
+  }
+  assert.equal(await settleOrder(ids.paid), true)
+  assert.equal((await call('POST', `/api/orders/${ids.cancelled}/cancel`, cancelled)).status, 204)
+  await pool.query(`UPDATE orders SET expires_at = now() - interval '1 second' WHERE id = $1`, [ids.expired])
+  await releaseExpired()
+  const r = await row(drop)
+  assert.deepEqual({ remaining: r.remaining, reserved: r.reserved, pending: r.pending, paid: r.paid, cancelled: r.cancelled, expired: r.expired },
+    { remaining: 2, reserved: 1, pending: 1, paid: 1, cancelled: 1, expired: 1 })
+  assert.ok(r.consistent)
+})
+
+test('an expired reservation cancelled while being released gives its pair back only once', async () => {
+  const drop = await newDrop({ stock: 1 })
+  const [token] = await createTestBuyers(1)
+  const { id } = await (await reserve(drop, token)).json()
+  await pool.query(`UPDATE orders SET expires_at = now() - interval '1 second' WHERE id = $1`, [id])
+  const cancel = () => call('POST', `/api/orders/${id}/cancel`, token).then((r) => r.status)
+  await Promise.all([cancel(), releaseExpired(), cancel(), releaseExpired()])
+  const r = await row(drop)
+  assert.equal(r.remaining, 1)
+  assert.equal(r.cancelled + r.expired, 1)
+  assert.ok(r.consistent)
+})
+
+// Pendant une mise à jour, Swarm retire de la rotation une réplique qui s'arrête ;
+// le déploiement vérifie la version servie via /api/version.
+test('a stopping replica is not ready but still alive, and reports its version', async () => {
+  const state = { stopping: false }
+  const replica = createApp({ redis, state }).listen(0)
+  const base = `http://127.0.0.1:${replica.address().port}`
+  try {
+    assert.equal((await fetch(`${base}/health/ready`)).status, 200)
+    state.stopping = true
+    const ready = await fetch(`${base}/health/ready`)
+    assert.equal(ready.status, 503)
+    assert.equal((await ready.json()).database, true)
+    assert.equal((await fetch(`${base}/health/live`)).status, 200)
+    const version = await (await fetch(`${base}/api/version`)).json()
+    assert.equal(version.version, process.env.APP_VERSION ?? 'dev')
+    assert.ok(version.replica)
+  } finally {
+    replica.close()
+    replica.closeAllConnections()
+  }
+})
