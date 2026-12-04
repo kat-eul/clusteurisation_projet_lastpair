@@ -9,8 +9,14 @@ x-node: &node
   restart: unless-stopped
   environment:
     DOCKER_TLS_CERTDIR: ""               # API en clair sur 2375 : n'est publiée que sur 127.0.0.1 (voir node1)
-  # Le registre du lab est en HTTP : chaque nœud doit l'accepter explicitement.
-  command: ["--insecure-registry=registry:5000"]
+  # Le registre et le miroir du lab sont en HTTP : chaque nœud doit les accepter explicitement.
+  # Images Docker Hub (postgres, redis, traefik…) prises via le miroir : téléchargées une seule
+  # fois pour les 3 nœuds. Sans lui, les nœuds épuisent vite le quota anonyme de Docker Hub
+  # (100 téléchargements par heure et par IP) et une tâche replanifiée ne peut plus démarrer.
+  command:
+    - --insecure-registry=registry:5000
+    - --insecure-registry=mirror:5000
+    - --registry-mirror=http://mirror:5000
   healthcheck:
     test: ["CMD", "docker", "info"]
     interval: 5s
@@ -24,6 +30,16 @@ services:
     volumes: [registry:/var/lib/registry]
     networks:
       lab: { ipv4_address: 172.30.0.5 }
+
+  # Miroir (cache) de Docker Hub. Si le miroir échoue, les nœuds passent directement par Docker Hub.
+  mirror:
+    image: registry:3
+    restart: unless-stopped
+    environment:
+      REGISTRY_PROXY_REMOTEURL: https://registry-1.docker.io
+    volumes: [mirror:/var/lib/registry]
+    networks:
+      lab: { ipv4_address: 172.30.0.6 }
 
   node1:
     <<: *node
@@ -60,6 +76,7 @@ networks:
 
 volumes:
   registry:
+  mirror:
   node1:
   node2:
   node3:
